@@ -20,39 +20,11 @@ void EspShim::restart() { papp_exit(0); }
 extern "C" {
 void *heap_caps_malloc(size_t n, unsigned) { return malloc(n); }
 void *heap_caps_calloc(size_t n, size_t m, unsigned) { return calloc(n, m); }
-}
-
-// malloc's blocks are 8-aligned, which is all Rust's allocations ask for nearly always. A larger alignment is
-// over-allocated, and the block it came from kept here so heap_caps_free can give that back.
-namespace {
-struct Aligned {
-  void *p, *block;
-};
-Aligned g_aligned[64];
-}  // namespace
-
-extern "C" {
+void *memalign(size_t align, size_t n);   // the SDK's: the launcher's heap, so free() takes it back
 void *heap_caps_aligned_alloc(size_t align, size_t n, unsigned) {
-  if (align <= 8) return malloc(n ? n : 1);
-  for (auto &a : g_aligned) {
-    if (a.p) continue;
-    a.block = malloc(n + align);
-    if (!a.block) return nullptr;
-    a.p = (void *)(((uintptr_t)a.block + align - 1) & ~(uintptr_t)(align - 1));
-    return a.p;
-  }
-  return nullptr;
+  return memalign(align < sizeof(void *) ? sizeof(void *) : align, n ? n : 1);
 }
-void heap_caps_free(void *p) {
-  if (!p) return;
-  for (auto &a : g_aligned)
-    if (a.p == p) {
-      free(a.block);
-      a.p = a.block = nullptr;
-      return;
-    }
-  free(p);
-}
+void heap_caps_free(void *p) { free(p); }
 size_t heap_caps_get_free_size(unsigned) { return 0; }
 size_t heap_caps_get_largest_free_block(unsigned) { return 0; }
 }
