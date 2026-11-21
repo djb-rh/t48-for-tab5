@@ -1,4 +1,5 @@
 #include "parts.h"
+#include "paths.h"
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
@@ -109,7 +110,7 @@ bool load(std::string *why) {
     *why = "Could not read burner/db/logicic.xml";
     return false;
   }
-  mkdir("/sdcard/burner/sel", 0777);
+  mkdir(BURNER_SD "/burner/sel", 0777);
   return true;
 }
 

@@ -12,6 +12,8 @@
 // --infoic/--logicic and parses a hundred kilobytes, not nineteen megabytes.
 #pragma once
 
+#include "paths.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -19,9 +21,9 @@
 namespace burner {
 namespace parts {
 
-constexpr const char *kDbDir = "/sdcard/burner/db";
-constexpr const char *kSelInfoic = "/sdcard/burner/sel/infoic.xml";
-constexpr const char *kSelLogicic = "/sdcard/burner/sel/logicic.xml";
+constexpr const char *kDbDir = BURNER_SD "/burner/db";
+constexpr const char *kSelInfoic = BURNER_SD "/burner/sel/infoic.xml";
+constexpr const char *kSelLogicic = BURNER_SD "/burner/sel/logicic.xml";
 
 struct Row {
   const char *name;

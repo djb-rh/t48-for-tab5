@@ -56,6 +56,16 @@ int hit(const std::vector<Button> &bs, int x, int y);
 
 void progressBar(int x, int y, int w, int h, int percent, uint32_t color);
 
+// Where a gamepad can go (the P4 Launcher build moves a highlight over these): every enabled button
+// drawn since the screen was last drawn in full, the on-screen keys while they show, and a list's
+// selected row, which each list screen gives as it draws it (0 width: none).
+struct Target {
+  int x = 0, y = 0, w = 0, h = 0;
+  bool list = false;
+};
+void listRow(int x, int y, int w, int h);
+void targets(std::vector<Target> *out);
+
 // ---- screens ----------------------------------------------------------------
 
 class Screen {

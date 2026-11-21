@@ -80,6 +80,7 @@ class TextScreen : public Screen {
     d().drawFastHLine(0, 56, W, kBorder);
     text(20, 14, fit(baseName(path_), Font::Body, 800), Font::Body, kText, kPanel);
     text(W - 20, 18, "arrows / PgUp PgDn scroll  |  Esc goes back", Font::Small, kDim, kPanel, 2);
+    listRow(0, kTop, W, kBottom - kTop);   // a gamepad scrolls it like a list
     drawBody();
   }
 

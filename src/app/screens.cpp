@@ -13,6 +13,7 @@
 #include <cstring>
 
 #include "app.h"
+#include "paths.h"
 #include "host.h"
 #include "onerom.h"
 #include "parts.h"
@@ -237,7 +238,7 @@ class MainScreen : public Screen {
     };
     if (mode_) item("One ROM", onerom::bootloader() ? "stopped" : "connected", kGood);
     else item("T48", s.t48 ? "connected" : "not found", s.t48 ? kGood : kBad);
-    item("SD", s.sd ? bytesText(s.sd_free) + " free" : "missing", s.sd ? kText : kBad);
+    item("SD", !s.sd ? "missing" : s.sd_free ? bytesText(s.sd_free) + " free" : "ready", s.sd ? kText : kBad);
     item("Wi-Fi", s.wifi, s.wifi == "off" ? kDim : kText);
     char bat[24];
     if (s.battery >= 0) snprintf(bat, sizeof(bat), "%d%%%s", s.battery, s.charging ? " +" : "");
@@ -1098,6 +1099,7 @@ class PartsScreen : public Screen {
   }
 
   void drawList() {
+    listRow(0, 0, 0, 0);   // the gamepad's place in the list, set again below
     d().fillRect(0, kListY, W, rows() * kRowH, kBg);
     for (int r = 0; r < rows(); r++) {
       const int i = top_ + r;
@@ -1107,6 +1109,7 @@ class PartsScreen : public Screen {
       const bool s = i == sel_;
       const uint32_t bg = s ? kAccentDim : (r % 2 ? kBg : kPanel);
       d().fillRect(16, y, 1248, kRowH - 2, bg);
+      if (s) listRow(16, y, 1248, kRowH - 2);
       text(36, y + 12, fit(p.name, Font::Body, 560), Font::Body, kText, bg);
       text(620, y + 15, fit(p.maker, Font::Small, 300), Font::Small, s ? kText : kDim, bg);
       text(940, y + 15, p.kind, Font::Small, s ? kText : kDim, bg);
@@ -1138,7 +1141,7 @@ class FilesScreen : public Screen {
                      : deleting_         ? "tap a file to delete it"
                                          : "tap to pick  |  tap here to go back",
          Font::Small, deleting_ ? kWarn : kDim, kPanel, 2);
-    std::string where = dir_.substr(strlen("/sdcard/"));
+    std::string where = dir_.substr(strlen(BURNER_SD "/"));
     text(36, 72, fit(where, Font::Body, 860), Font::Body, kDim, kBg);
     // What the keys M and Del do, for touch.
     buttons_.clear();
@@ -1250,7 +1253,7 @@ class FilesScreen : public Screen {
 
   void scan() {
     items_.clear();
-    mkdir("/sdcard/burner", 0777);
+    mkdir(BURNER_SD "/burner", 0777);
     mkdir(kImages, 0777);
     if (dir_ != kImages) items_.push_back({"..", true, 0});
     if (DIR *dd = opendir(dir_.c_str())) {
@@ -1345,6 +1348,7 @@ class FilesScreen : public Screen {
   }
 
   void drawList() {
+    listRow(0, 0, 0, 0);   // the gamepad's place in the list, set again below
     d().fillRect(0, kListY, W, kRows * kRowH, kBg);
     for (int r = 0; r < kRows; r++) {
       const int i = top_ + r;
@@ -1354,6 +1358,7 @@ class FilesScreen : public Screen {
       const bool s = i == sel_;
       const uint32_t bg = s ? kAccentDim : (r % 2 ? kBg : kPanel);
       d().fillRect(16, y, 1248, kRowH - 2, bg);
+      if (s) listRow(16, y, 1248, kRowH - 2);
       const char *tag = it.dir ? "DIR" : zipx::isZip(it.name) ? "ZIP" : isText(it.name) ? "TEXT" : "";
       text(36, y + 13, tag, Font::Small, it.dir ? kWarn : kDim, bg);
       text(100, y + 12, fit(it.name, Font::Body, 900), Font::Body, kText, bg);
@@ -1634,6 +1639,7 @@ class TypesScreen : public Screen {
   }
 
   void drawList() {
+    listRow(0, 0, 0, 0);   // the gamepad's place in the list, set again below
     d().fillRect(0, kListY, W, rows() * kRowH, kBg);
     for (int r = 0; r < rows(); r++) {
       const int i = top_ + r;
@@ -1643,6 +1649,7 @@ class TypesScreen : public Screen {
       const bool s = i == sel_;
       const uint32_t bg = s ? kAccentDim : (r % 2 ? kBg : kPanel);
       d().fillRect(16, y, 1248, kRowH - 2, bg);
+      if (s) listRow(16, y, 1248, kRowH - 2);
       text(36, y + 12, shown_[i], Font::Body, kText, bg);
       std::string lines;
       for (const auto &l : ct.config_lines) lines += (lines.empty() ? "you set " : ", ") + l;
@@ -1746,6 +1753,7 @@ class SlotsScreen : public Screen {
   }
 
   void drawList() {
+    listRow(0, 0, 0, 0);   // the gamepad's place in the list, set again below
     d().fillRect(0, kListY, W, 9 * kRowH, kBg);
     const int shown = std::min((int)rows_.size(), 9);
     for (int r = 0; r < shown; r++) {
@@ -1754,6 +1762,7 @@ class SlotsScreen : public Screen {
       const bool s = r == sel_;
       const uint32_t bg = s ? kAccentDim : (r % 2 ? kBg : kPanel);
       d().fillRect(16, y, 1248, kRowH - 4, bg);
+      if (s) listRow(16, y, 1248, kRowH - 4);
       std::string a, b;
       if (w.slot < 0) {
         a = "Replace everything";
@@ -1876,6 +1885,7 @@ class KnownScreen : public Screen {
   }
 
   void drawList() {
+    listRow(0, 0, 0, 0);   // the gamepad's place in the list, set again below
     d().fillRect(0, kListY, W, H - kListY, kBg);
     const std::string here = onerom::serial();
     for (int r = 0; r < kRows; r++) {
@@ -1887,6 +1897,7 @@ class KnownScreen : public Screen {
       const bool s = i == sel_;
       const uint32_t bg = s ? kAccentDim : (r % 2 ? kBg : kPanel);
       d().fillRect(16, y, 1248, kRowH - 4, bg);
+      if (s) listRow(16, y, 1248, kRowH - 4);
       text(36, y + 10, fit(n.name.empty() ? "(no name)" : n.name, Font::Body, 700), Font::Body,
            n.name.empty() ? kDim : kText, bg);
       text(1244, y + 14, ser + (ser == here ? "  (connected)" : ""), Font::Small, ser == here ? kGood : kDim, bg, 2);
@@ -1947,7 +1958,7 @@ void removePartials(const std::string &dir, int depth) {
 }
 
 void begin() {
-  mkdir("/sdcard/burner", 0777);
+  mkdir(BURNER_SD "/burner", 0777);
   mkdir(kImages, 0777);
   removePartials(kImages, 0);
   auto &s = settings::get();

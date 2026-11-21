@@ -3,9 +3,13 @@
 #include "onerom.h"
 
 #include <Arduino.h>
+#ifdef T48_LAUNCHER
+#include "papp/papp.h"
+#else
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <WiFi.h>
+#endif
 #include <esp_heap_caps.h>
 #include <esp_rom_crc.h>
 #include <freertos/FreeRTOS.h>
@@ -275,13 +279,61 @@ int probe(bool quiet) {
 
 // ---- downloads and the cache -------------------------------------------------
 
-bool online() { return WiFi.status() == WL_CONNECTED; }
+
 
 // https://images.onerom.org/a/b.bin -> /sdcard/burner/onerom/cache/a/b.bin
 std::string cachePath(const std::string &url) {
   const std::string pre = std::string(kSite) + "/";
   return std::string(kCache) + "/" + (url.compare(0, pre.size(), pre) == 0 ? url.substr(pre.size()) : url);
 }
+
+#ifdef T48_LAUNCHER
+// On P4 Launcher: its Wi-Fi (the saved network, joined on the first call) and its HTTPS client.
+bool online() {
+  const papp_if_net_t *net = papp_net();
+  return net && net->up(15000) == PAPP_E_OK;
+}
+
+bool download(const std::string &url, const std::string &path, std::string *why) {
+  const papp_if_net_t *net = papp_net();
+  if (!online()) {
+    *why = "no Wi-Fi to download " + url + " (choose a network in the launcher's Settings)";
+    return false;
+  }
+  papp_http_req_t req = {};
+  req.url = url.c_str();
+  req.timeout_ms = 15000;
+  int status = 0;
+  papp_http_t *h = net->http_open(&req, &status);
+  if (!h || status != 200) {
+    *why = (h ? "HTTP " : "cannot reach (") + std::to_string(status) + (h ? " for " : ") ") + url;
+    if (h) net->http_close(h);
+    return false;
+  }
+  const long len = net->http_length(h);
+  Buf b(len > 0 ? (size_t)len : 256 * 1024);
+  size_t got = 0;
+  for (;;) {
+    if (got == b.n) break;
+    const int n = net->http_read(h, b.p + got, b.n - got);
+    if (n <= 0) break;
+    got += (size_t)n;
+  }
+  net->http_close(h);
+  if (len > 0 && got != (size_t)len) {
+    *why = "short download of " + url;
+    return false;
+  }
+  const std::string dir = path.substr(0, path.rfind('/'));
+  mkdirs(dir);
+  if (!writeFile(path, b.p, got)) {
+    *why = "cannot write " + path;
+    return false;
+  }
+  return true;
+}
+#else
+bool online() { return WiFi.status() == WL_CONNECTED; }
 
 // Fetches url into path (TLS checked against ESP-IDF's root store). Small
 // files only: manifests, firmware and plugins are tens of KB.
@@ -332,6 +384,8 @@ bool download(const std::string &url, const std::string &path, std::string *why)
   }
   return true;
 }
+
+#endif
 
 bool sha256Matches(const std::string &path, const std::string &want) {
   if (want.empty()) return true;

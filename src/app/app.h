@@ -1,6 +1,8 @@
 // App state shared between screens, and the ways to move between them.
 #pragma once
 
+#include "paths.h"
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -8,7 +10,7 @@
 namespace burner {
 namespace app {
 
-constexpr const char *kImages = "/sdcard/burner/images";
+constexpr const char *kImages = BURNER_SD "/burner/images";
 
 struct Image {
   std::string path;       // "" when none is chosen

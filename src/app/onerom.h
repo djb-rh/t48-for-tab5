@@ -15,6 +15,8 @@
 // runner::note and runner::setPhase and return 0 on success.
 #pragma once
 
+#include "paths.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -22,9 +24,9 @@
 namespace burner {
 namespace onerom {
 
-constexpr const char *kDir = "/sdcard/burner/onerom";
-constexpr const char *kCache = "/sdcard/burner/onerom/cache";
-constexpr const char *kDevices = "/sdcard/burner/onerom/devices";
+constexpr const char *kDir = BURNER_SD "/burner/onerom";
+constexpr const char *kCache = BURNER_SD "/burner/onerom/cache";
+constexpr const char *kDevices = BURNER_SD "/burner/onerom/devices";
 
 struct Slot {
   int index = 0;          // in flash, plugins included

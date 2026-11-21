@@ -96,6 +96,7 @@ class HexScreen : public Screen {
       drawButton(b);
       x += 180;
     }
+    listRow(0, kGridY, W, rows() * kRowH);   // a gamepad's Up/Down move by rows, as the arrows do
     drawGrid();
     drawStatus();
   }

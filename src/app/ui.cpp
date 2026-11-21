@@ -27,6 +27,9 @@ const char *const kSymbols[4] = {"1234567890", "!#$%^&*()_+", "[]{}|\\;:'\"", "=
 enum class Act : uint8_t { Char, Del, Enter, Shift, Page, Space, Hide };
 enum class Shift : uint8_t { Off, Once, Lock };
 
+std::vector<Target> g_targets;   // buttons drawn since the last full draw
+Target g_listRow;
+
 bool g_keys_open = false, g_symbols = false;
 Shift g_shift = Shift::Off;
 int g_lit = -1;          // the key flashing after a tap
@@ -202,6 +205,11 @@ void drawButton(const Button &b) {
     border = 0x8E2B2B;
   }
   panel(b.x, b.y, b.w, b.h, fill, border);
+  if (b.enabled) {
+    bool known = false;
+    for (const auto &t : g_targets) known |= t.x == b.x && t.y == b.y && t.w == b.w && t.h == b.h;
+    if (!known) g_targets.push_back({b.x, b.y, b.w, b.h, false});
+  }
   const int fh = fontHeight(Font::Body);
   const int lw = b.w - (b.key.empty() ? 16 : 44);
   text(b.x + (b.key.empty() ? b.w / 2 : 14 + lw / 2), b.y + (b.h - fh) / 2, fit(b.label, Font::Body, lw),
@@ -230,6 +238,17 @@ void progressBar(int x, int y, int w, int h, int percent, uint32_t color) {
   }
 }
 
+void listRow(int x, int y, int w, int h) { g_listRow = {x, y, w, h, true}; }
+
+void targets(std::vector<Target> *out) {
+  const int top = keysTop();
+  for (const auto &t : g_targets)
+    if (t.y + t.h <= top) out->push_back(t);
+  if (g_listRow.w && g_listRow.y + g_listRow.h <= top) out->push_back(g_listRow);
+  if (keysUp())
+    eachKey([&](int, int x, int y, int w, const char *, Act, char) { out->push_back({x + 3, y + 3, w - 6, kKeyRowH - 6, false}); });
+}
+
 void show(Screen *s) {
   g_screen = s;
   redraw();
@@ -241,6 +260,8 @@ void redraw() {
   if (!g_screen) return;
   d().startWrite();
   d().fillScreen(kBg);
+  g_targets.clear();
+  g_listRow = Target();
   g_screen->draw();
   if (keysUp()) drawKeys();
   d().endWrite();
