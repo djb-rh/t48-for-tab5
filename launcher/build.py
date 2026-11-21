@@ -34,7 +34,7 @@ LGFX = ["LGFXBase", "LGFX_Sprite", "lgfx_fonts", "LGFX_Button", "panel/Panel_Dev
         "misc/common_function", "misc/SpriteBuffer", "misc/DividedFrameBuffer"]
 UTIL = ["lgfx_miniz", "lgfx_pngle", "lgfx_qoi", "lgfx_qrcode", "lgfx_tjpgd"]
 DEFS = ["-O2", "-w", "-D__linux__", "-DLGFX_LINUX_FB", "-DM5COMPAT_TOUCH_EVENTS", '-DM5COMPAT_PREFS_DIR="/sd/burner/prefs"',
-        "-DT48_LAUNCHER", "-DM5GFX=m5::Display_Class", '-DBURNER_SD="/sd"', '-DSHARE_INSTDIR="/sd/burner/sel"']
+        "-DT48_LAUNCHER", '-DBURNER_HOME_LABEL="Exit"', "-DM5GFX=m5::Display_Class", '-DBURNER_SD="/sd"', '-DSHARE_INSTDIR="/sd/burner/sel"']
 RUST_TARGET = "riscv32imafc-unknown-none-elf"
 
 

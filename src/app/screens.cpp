@@ -222,7 +222,7 @@ class MainScreen : public Screen {
     d().drawFastHLine(0, 56, W, kBorder);
     if (host::hosted()) {
       // Inside the launcher: Home, then the app's own name.
-      Button h = mk(kHome, 8, 6, 96, 44, "Home", "");
+      Button h = mk(kHome, 8, 6, 96, 44, BURNER_HOME_LABEL, "");
       h.enabled = !busy();
       addButton(h);
       text(124, 14, "T48 + One ROM", Font::Body, kText, kPanel);
