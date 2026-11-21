@@ -1,6 +1,6 @@
 // T48 + One ROM as a P4 Launcher app: the burner's start-up and main loop (src/app/burner.cpp is the
-// firmware's). The launcher has already mounted the card at /sd, owns Wi-Fi (its own file manager serves the
-// card) and the USB port's power, so none of that is done here; charging is paused for jobs as in the firmware.
+// firmware's). The launcher has already mounted the card at /sd, owns Wi-Fi (the app serves its own file manager
+// for /burner over it, launcher/app/web_papp.cpp) and the USB port's power, so none of that is done here; charging is paused for jobs as in the firmware.
 #include <M5Unified.h>
 
 #include <sys/stat.h>
@@ -19,6 +19,7 @@
 #include "../../src/app/ui.h"
 #include "../../src/core/usb_esp.h"
 #include "papp/papp.h"
+#include "web_papp.h"
 
 namespace burner {
 
@@ -46,8 +47,10 @@ std::string wifiText() {
   papp_net_info_t i = {};
   net->info(&i);
   if (i.state == PAPP_NET_CONNECTED) {
-    char b[20];
-    snprintf(b, sizeof(b), "%u.%u.%u.%u", i.ip[0], i.ip[1], i.ip[2], i.ip[3]);
+    char b[28];
+    const int port = webserv::port();
+    if (port && port != 80) snprintf(b, sizeof(b), "%u.%u.%u.%u:%d", i.ip[0], i.ip[1], i.ip[2], i.ip[3], port);
+    else snprintf(b, sizeof(b), "%u.%u.%u.%u", i.ip[0], i.ip[1], i.ip[2], i.ip[3]);
     return b;
   }
   return i.state == PAPP_NET_CONNECTING ? "joining..." : "off";
@@ -106,6 +109,7 @@ void setup() {
   }
   app::begin();
   keyboard::begin();
+  webserv::begin();
   for (int i = 0; i < 100 && !usbdev::attached(); i++) papp_delay_ms(10);
   updateStatus();
   app::goMain();
@@ -115,6 +119,12 @@ void loop() {
   const uint32_t now = millis();
   keyboard::tick(now);
   onerom::tick();
+  std::string chosen;
+  if (webserv::takeChosenImage(&chosen)) {
+    app::setImage(chosen);
+    runner::note("Image chosen from the browser: %s", app::baseName(chosen).c_str());
+    app::goMain();
+  }
   chargeForJobs();
   static uint32_t status_ms = 0;
   if (now - status_ms > 1000) {

@@ -6,9 +6,13 @@ onerom-ffi) is built as it is; this folder adds:
 
 - `app/main.cpp`: the app's entry and loop, with the Multitool's launcher kit (mtkit) for keys and the gamepad.
 - `app/burner_launcher.cpp`: start-up and the main loop. The launcher has mounted the card (`/sd`), owns Wi-Fi
-  (its Settings, and its own file manager for the card) and the USB port's power, so the burner does none of
+  (its Settings) and the USB port's power, so the burner does none of
   that. Charging pauses for each job, as in the firmware, through the launcher's PWR interface (patch 8). The
   Wi-Fi button opens the launcher's network picker.
+- `app/web_papp.cpp`: the firmware's browser file manager for `/burner` (same page, same `/api` calls: list,
+  get, put in 16 KB pieces, zips unpacked, delete, mkdir, rename, use, state, One ROM notes), served by the app
+  over the launcher's NET sockets while it runs: `http://<the IP in the header>/`, or `:8080` (shown in the
+  header) when the launcher's own file manager still holds port 80. One thread, one request at a time.
 - `app/usb_papp.cpp`: the T48 and One ROM over the launcher's USB host interface.
 - `app/keyboard.cpp`: keys from the launcher (a USB keyboard, or the clip-on Tab5 Keyboard).
 - `shim/`: the Arduino and ESP-IDF calls the burner makes (FreeRTOS, CRC-32, SHA-256, heap, inflate).

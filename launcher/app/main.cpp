@@ -19,6 +19,7 @@
 #include "Tab5Multitool.h"
 #include "mtkit.h"
 #include "papp/papp.h"
+#include "web_papp.h"
 
 namespace m5compat {
 bool begin();
@@ -144,6 +145,7 @@ int main(int argc, char **argv) {
     burner::loop();
     mtkit::afterApp();
   }
+  burner::webserv::end();
   papp_log("T48: back to the launcher\n");
   m5compat::end();
   return 0;
