@@ -1,6 +1,6 @@
 // T48 + One ROM as a P4 Launcher app: the burner's start-up and main loop (src/app/burner.cpp is the
 // firmware's). The launcher has already mounted the card at /sd, owns Wi-Fi (its own file manager serves the
-// card) and the USB port's power, and keeps the battery's charging off, so none of that is done here.
+// card) and the USB port's power, so none of that is done here; charging is paused for jobs as in the firmware.
 #include <M5Unified.h>
 
 #include <sys/stat.h>
@@ -59,8 +59,26 @@ void updateStatus() {
   s.sd = cardThere();
   s.sd_free = 0;   // the launcher does not say
   s.wifi = wifiText();
-  s.battery = -1;
-  s.charging = false;
+  papp_power_t p;
+  const papp_if_pwr_t *pwr = papp_pwr();
+  const bool have = pwr && pwr->read(&p) == PAPP_E_OK;
+  s.battery = have ? p.percent : -1;
+  s.charging = have && p.charging;
+}
+
+// The T48 sees 4.4 V instead of 5 V while the battery charges, so charging pauses for every job, as in the
+// firmware. Through the launcher's PWR interface (Tabulous5's launcher patch 8); it turns charging back on
+// itself when the app ends. Without it there is nothing to pause.
+bool g_charge_on = true;
+void chargeForJobs() {
+  const papp_if_pwr_t *pwr = papp_pwr();
+  if (!pwr) {
+    runner::setChargePaused(true);
+    return;
+  }
+  const bool want = !runner::wantsChargePaused();
+  if (want != g_charge_on && pwr->set_charge(want) == PAPP_E_OK) g_charge_on = want;
+  runner::setChargePaused(!g_charge_on);
 }
 
 void home() { papp_exit(0); }
@@ -97,7 +115,7 @@ void loop() {
   const uint32_t now = millis();
   keyboard::tick(now);
   onerom::tick();
-  runner::setChargePaused(true);   // the launcher never charges: a job need not wait for it
+  chargeForJobs();
   static uint32_t status_ms = 0;
   if (now - status_ms > 1000) {
     status_ms = now;

@@ -6,8 +6,9 @@ onerom-ffi) is built as it is; this folder adds:
 
 - `app/main.cpp`: the app's entry and loop, with the Multitool's launcher kit (mtkit) for keys and the gamepad.
 - `app/burner_launcher.cpp`: start-up and the main loop. The launcher has mounted the card (`/sd`), owns Wi-Fi
-  (its Settings, and its own file manager for the card) and the USB port's power, and never charges the battery,
-  so the burner does none of that. The Wi-Fi button opens the launcher's network picker.
+  (its Settings, and its own file manager for the card) and the USB port's power, so the burner does none of
+  that. Charging pauses for each job, as in the firmware, through the launcher's PWR interface (patch 8). The
+  Wi-Fi button opens the launcher's network picker.
 - `app/usb_papp.cpp`: the T48 and One ROM over the launcher's USB host interface.
 - `app/keyboard.cpp`: keys from the launcher (a USB keyboard, or the clip-on Tab5 Keyboard).
 - `shim/`: the Arduino and ESP-IDF calls the burner makes (FreeRTOS, CRC-32, SHA-256, heap, inflate).
@@ -26,9 +27,10 @@ leave it for the buttons. **B** is Esc (back), **X** Enter, **Y** Backspace, **L
 
 ## Needs
 
-A P4 Launcher (v0.32.0) with Tabulous5's launcher patches 5 to 7 (`launcher/patches` in Tabulous5):
-5 the clip-on keyboard, 6 USB host for apps, 7 folders for apps. Without 6 the app runs but never finds a
-programmer; without 7 the image picker is empty.
+A P4 Launcher (v0.32.0) with Tabulous5's launcher patches 5 to 8 (`launcher/patches` in Tabulous5):
+5 the clip-on keyboard, 6 USB host for apps, 7 folders for apps, 8 battery charging. Without 6 the app runs but
+never finds a programmer; without 7 the image picker is empty; without 8 charging is not paused for jobs (and a
+stock launcher never charges the Tab5 anyway).
 
 The card wants the same `burner/` folder as the firmware's (the part library in `burner/db`, images in
 `burner/images`); settings go in `burner/prefs`. The USB port runs at full speed under the launcher (it keeps
