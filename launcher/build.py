@@ -89,6 +89,7 @@ def build():
     app = os.path.join(ROOT, "src", "app")
     srcs = sorted(glob.glob(os.path.join(HERE, "app", "*.cpp"))) + [os.path.join(HERE, "shim", "shim.cpp")]
     srcs += sorted(f for f in glob.glob(os.path.join(app, "*.cpp")) if os.path.basename(f) not in NOT_HERE)
+    srcs += sorted(glob.glob(os.path.join(ROOT, "src", "espflash", "*.cpp")))       # the ESP flasher's protocol code
     srcs += [os.path.join(ROOT, "src", "core", f) for f in ("minipro_main.c", "posix_stubs.c")]
     srcs += sorted(f for f in glob.glob(os.path.join(ROOT, "third_party", "minipro", "src", "*.c"))
                    if os.path.basename(f) not in MINIPRO_NOT)

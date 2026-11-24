@@ -11,6 +11,7 @@
 #include "../../src/app/app.h"
 #include "../../src/app/burner.h"
 #include "../../src/app/console.h"
+#include "../../src/app/esp.h"
 #include "../../src/app/host.h"
 #include "../../src/app/keyboard.h"
 #include "../../src/app/onerom.h"
@@ -119,6 +120,7 @@ void loop() {
   const uint32_t now = millis();
   keyboard::tick(now);
   onerom::tick();
+  esp::tick();
   std::string chosen;
   if (webserv::takeChosenImage(&chosen)) {
     app::setImage(chosen);

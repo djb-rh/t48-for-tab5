@@ -13,6 +13,7 @@
 #include <cstring>
 
 #include "app.h"
+#include "esp.h"
 #include "paths.h"
 #include "host.h"
 #include "onerom.h"
@@ -69,12 +70,19 @@ enum Btn {
   // One ROM mode
   kOrNotes, kOrType, kOrProgram, kOrRead, kOrVerify, kOrInfo, kOrFirmware, kOrIdentify,
   kOrFit, kOrCs1, kOrCs2, kOrCs3, kKnown,
+  // ESP mode
+  kEspDetect, kEspRestart, kEspFlash, kEspVerify, kEspBaud, kEspOptVerify, kEspOptRestart, kEspOffset,
   kHome,   // inside a launcher (host.h)
 };
 
 // One ROM mode: a One ROM on the USB-A port turns the main screen into its
 // programmer (the T48 and a One ROM share the port, one at a time).
 bool orMode() { return onerom::present(); }
+
+// ESP mode: a USB serial adapter or an Espressif chip's own USB port there makes it the ESP flasher. Which of
+// the three is on the port decides the screen: kT48 when nothing else is.
+enum Mode { kT48 = 0, kOneRom, kEsp };
+Mode modeNow() { return onerom::present() ? kOneRom : esp::present() ? kEsp : kT48; }
 
 std::string orBoard() {
   const auto in = onerom::info();
@@ -85,17 +93,21 @@ class MainScreen : public Screen {
  public:
   void draw() override {
     buttons_.clear();
-    mode_ = orMode();
+    mode_ = modeNow();
     drawHeader();
     drawPanels();
     drawLog(true);
   }
 
   void drawPanels() {
-    if (mode_) {
+    if (mode_ == kOneRom) {
       drawOneRom();
       drawImage();
       drawOrActions();
+    } else if (mode_ == kEsp) {
+      drawEsp();
+      drawImage();
+      drawEspActions();
     } else {
       drawChip();
       drawImage();
@@ -128,8 +140,10 @@ class MainScreen : public Screen {
     if (now - header_ms_ > 1000) {
       header_ms_ = now;
       const std::string h = headerKey();
-      if (orMode() != mode_) {
-        draw();   // a One ROM came or went: the other layout
+      // A chip reset through its own USB port leaves the bus and comes back while its job runs: the ESP
+      // screen stays until the job is over.
+      if (modeNow() != mode_ && !(mode_ == kEsp && busy())) {
+        draw();   // a One ROM or an ESP board came or went: the other layout
       } else if (h != header_) {
         // The T48 or One ROM coming or going changes which actions are possible.
         d().startWrite();
@@ -144,7 +158,23 @@ class MainScreen : public Screen {
     if (k.special != Special::None || k.ctrl) return;
     const char c = toupper((unsigned char)k.ch);
     if (c == 'K') return press(kKnown);
-    if (mode_) {
+    if (mode_ == kEsp) {
+      switch (c) {
+        case 'F': press(kChooseImage); break;
+        case 'H': press(kHex); break;
+        case 'W': press(kEspFlash); break;
+        case 'V': press(kEspVerify); break;
+        case 'I': press(kEspDetect); break;
+        case 'R': press(kEspRestart); break;
+        case 'N': press(kWifi); break;
+        case '1': press(kEspBaud); break;
+        case '2': press(kEspOptVerify); break;
+        case '3': press(kEspOptRestart); break;
+        case '4': press(kEspOffset); break;
+      }
+      return;
+    }
+    if (mode_ == kOneRom) {
       switch (c) {
         case 'O': press(kOrNotes); break;
         case 'P': press(kOrType); break;
@@ -198,7 +228,7 @@ class MainScreen : public Screen {
  private:
   uint32_t seq_ = 0;
   bool was_busy_ = false;
-  bool mode_ = false;          // drawn as the One ROM screen
+  Mode mode_ = kT48;           // which of the three screens is drawn
   uint32_t header_ms_ = 0;
   std::string header_;
   std::vector<Button> buttons_;
@@ -206,13 +236,14 @@ class MainScreen : public Screen {
   bool busy() { return runner::busy(); }
 
   std::string headerKey() {
-    char b[160];
+    char b[200];
     const Status &s = g_status;
     const auto in = onerom::info();
     snprintf(b, sizeof(b), "%d|%d|%llu|%s|%d|%d|%d|%d|%u|%d|%s|%s", s.t48, s.sd, (unsigned long long)(s.sd_free >> 20),
              s.wifi.c_str(), s.battery, s.charging, orMode(), onerom::bootloader(), (unsigned)onerom::generation(),
              in.valid, in.version.c_str(), onerom::latestFirmware().c_str());
-    return b;
+    const auto e = esp::info();
+    return std::string(b) + "|" + e.usb_id + "|" + e.chip + "|" + e.mac + "|" + std::to_string(esp::generation());
   }
 
   void drawHeader() {
@@ -236,7 +267,8 @@ class MainScreen : public Screen {
       text(x, 18, value, Font::Small, color, kPanel);
       x += textWidth(value.c_str(), Font::Small) + 30;
     };
-    if (mode_) item("One ROM", onerom::bootloader() ? "stopped" : "connected", kGood);
+    if (mode_ == kOneRom) item("One ROM", onerom::bootloader() ? "stopped" : "connected", kGood);
+    else if (mode_ == kEsp) item("ESP board", esp::present() ? "connected" : "restarting", kGood);
     else item("T48", s.t48 ? "connected" : "not found", s.t48 ? kGood : kBad);
     item("SD", !s.sd ? "missing" : s.sd_free ? bytesText(s.sd_free) + " free" : "ready", s.sd ? kText : kBad);
     item("Wi-Fi", s.wifi, s.wifi == "off" ? kDim : kText);
@@ -286,19 +318,25 @@ class MainScreen : public Screen {
 
   void drawImage() {
     panel(16, 284, 608, 196, kPanel);
-    text(36, 298, "IMAGE", Font::Small, kDim, kPanel);
+    text(36, 298, mode_ == kEsp ? "FIRMWARE" : "IMAGE", Font::Small, kDim, kPanel);
     if (!g_image.path.empty()) {
-      text(36, 324, fit(baseName(g_image.path), Font::Big, 568), Font::Big, g_image.ok ? kText : kBad, kPanel);
+      std::string name = baseName(g_image.path);
       std::string line;
       uint32_t color = kDim;
       if (!g_image.ok) {
         line = "missing from the card";
         color = kBad;
+      } else if (mode_ == kEsp) {
+        // A package shows under its own name; either way the line says what would be written.
+        const auto pl = esp::plan(g_image.path);
+        name = pl.title;
+        line = pl.what.empty() ? pl.why : pl.what;   // the WRITES lines say why not
+        color = pl.ok ? kDim : kWarn;
       } else {
         char b[64];
         snprintf(b, sizeof(b), "%s  |  CRC32 %08lX", bytesText(g_image.size).c_str(), (unsigned long)g_image.crc);
         line = b;
-        if (mode_) {
+        if (mode_ == kOneRom) {
           const auto ct = onerom::chipType(settings::get().onerom.type);
           if (ct.ok && g_image.size > ct.size) {
             line += "  |  larger than a " + settings::get().onerom.type;
@@ -312,6 +350,7 @@ class MainScreen : public Screen {
           color = kWarn;
         }
       }
+      text(36, 324, fit(name, Font::Big, 568), Font::Big, g_image.ok ? kText : kBad, kPanel);
       text(36, 372, fit(line, Font::Body, 568), Font::Body, color, kPanel);
     } else {
       text(36, 324, "No image chosen", Font::Big, kDim, kPanel);
@@ -428,6 +467,148 @@ class MainScreen : public Screen {
     text(640, 448, fit(l2, Font::Small, 620), Font::Small, kText, kBg);
   }
 
+  // ---- ESP mode ---------------------------------------------------------------
+
+  void drawEsp() {
+    panel(16, 72, 608, 196, kPanel);
+    text(36, 86, "ESP BOARD", Font::Small, kDim, kPanel);
+    const auto in = esp::info();
+    text(604, 86, in.usb_id, Font::Small, kFaint, kPanel, 2);
+    std::string big, line;
+    if (in.probed) {
+      big = in.chip;
+      line = in.adapter + (in.mac.empty() ? "" : "  |  MAC " + in.mac);
+    } else {
+      big = in.direct ? "Espressif USB port" : in.adapter.empty() ? std::string("Restarting...") : in.adapter + " adapter";
+      line = in.product.empty() ? "Detect asks the chip what it is" : in.product;
+    }
+    text(36, 112, fit(big, Font::Big, 568), Font::Big, kText, kPanel);
+    text(36, 160, fit(line, Font::Body, 568), Font::Body, kDim, kPanel);
+    const bool can = !busy() && esp::present();
+    Button a = mk(kEspDetect, 36, 200, 280, 56, "Detect chip", "I");
+    a.enabled = can;
+    addButton(a);
+    Button b = mk(kEspRestart, 330, 200, 274, 56, "Restart board", "R");
+    b.enabled = can;
+    addButton(b);
+  }
+
+  // s over two lines of max_w pixels, broken at a space or a comma.
+  void twoLines(const std::string &s, int max_w, std::string *l1, std::string *l2, Font f = Font::Small) {
+    *l1 = s;
+    l2->clear();
+    if (textWidth(s.c_str(), f) <= max_w) return;
+    size_t cut = s.size();
+    while (cut > 0 && cut != std::string::npos && textWidth(s.substr(0, cut).c_str(), f) > max_w)
+      cut = s.rfind(' ', cut - 1);
+    if (cut == 0 || cut == std::string::npos) cut = s.size() / 2;
+    *l1 = s.substr(0, cut);
+    *l2 = s.substr(cut + 1);
+  }
+
+  void drawEspActions() {
+    const bool can = !busy() && esp::present();
+    const esp::Plan pl = g_image.ok ? esp::plan(g_image.path) : esp::Plan();
+    Button f = mk(kEspFlash, 640, 72, 410, 92, "Flash", "W");
+    f.enabled = can && pl.ok;
+    f.danger = true;
+    addButton(f);
+    Button v = mk(kEspVerify, 1068, 72, 196, 92, "Verify", "V");
+    v.enabled = can && pl.ok;
+    addButton(v);
+
+    // What Flash would write, where.
+    d().fillRect(640, 176, 624, 108, kBg);
+    text(640, 182, "WRITES", Font::Small, kDim, kBg);
+    std::string l1, l2;
+    uint32_t color = kText;
+    if (g_image.path.empty()) {
+      l1 = "Choose a .bin, or a package's manifest.json";
+      color = kFaint;
+    } else if (!pl.ok) {
+      twoLines(pl.why.empty() ? std::string("Nothing") : pl.why, 620, &l1, &l2);
+      color = kWarn;
+    } else {
+      std::string t = esp::partsText(pl);
+      if (pl.package && pl.build != "*") t = pl.build + ": " + t;
+      twoLines(t, 620, &l1, &l2);
+    }
+    text(640, 208, fit(l1, Font::Small, 620), Font::Small, color, kBg);
+    text(640, 234, fit(l2, Font::Small, 620), Font::Small, color, kBg);
+
+    d().fillRect(640, 284, 624, 196, kBg);
+    text(640, 290, "OPTIONS", Font::Small, kDim, kBg);
+    const auto &o = settings::get().esp;
+    const auto in = esp::info();
+    opt_labels_[0] = in.direct ? std::string("No baud") : std::to_string(o.baud);
+    opt_labels_[1] = "Verify";
+    opt_labels_[2] = "Restart";
+    opt_labels_[3] = o.offset.empty() ? std::string("At: auto") : "At: " + o.offset;
+    const int ids[4] = {kEspBaud, kEspOptVerify, kEspOptRestart, kEspOffset};
+    const char *keys[4] = {"1", "2", "3", "4"};
+    for (int i = 0; i < 4; i++) {
+      Button b = mk(ids[i], 640 + i * 158, 318, 150, 66, opt_labels_[i].c_str(), keys[i]);
+      b.toggle = i == 1 || i == 2;
+      b.on = i == 1 ? o.verify : i == 2 ? o.restart : false;
+      b.enabled = !busy() && !(i == 0 && in.direct) && !(i == 3 && pl.package);
+      addButton(b);
+    }
+    text(640, 404, fit("No answer? Hold the board's BOOT button, then press Flash.", Font::Small, 620),
+         Font::Small, kDim, kBg);
+    text(640, 432, fit(in.direct ? "This is the chip's own USB port: there is no baud rate to set."
+                                 : "A package is a manifest.json with its .bin files beside it.", Font::Small, 620),
+         Font::Small, kFaint, kBg);
+  }
+
+  void espFlash() {
+    const auto pl = esp::plan(g_image.path);
+    const auto in = esp::info();
+    std::string body = "Write " + pl.title + " (" + esp::sizeText(pl.total) + ") to the " +
+                       (in.probed ? in.chip : std::string("board on the USB port")) + "?";
+    std::string l1, l2;
+    twoLines(esp::partsText(pl), 900, &l1, &l2, Font::Body);
+    body += "\n" + l1 + (l2.empty() ? "" : "\n" + l2);
+    body += "\n\nWhat those parts of its flash hold now is erased.";
+    const std::string path = g_image.path;
+    confirm("Flash the board", body, "Flash", [path](bool y) {
+      goMain();
+      if (y) runner::startFn([path] { return esp::jobFlash(path); }, "Flash");
+    });
+  }
+
+  void espOffset() {
+    prompt("Where a single .bin goes in the flash (0x10000, 0x0, 64K). Empty: worked out from the file",
+           settings::get().esp.offset, [](bool ok, const std::string &t) {
+             if (ok) {
+               std::string v;
+               for (char c : t)
+                 if (!isspace((unsigned char)c)) v += c;
+               settings::get().esp.offset = v;
+               settings::save();
+             }
+             goMain();
+           });
+  }
+
+  void espOption(int id) {
+    auto &o = settings::get().esp;
+    if (id == kEspBaud) {
+      static const uint32_t kBauds[4] = {115200, 230400, 460800, 921600};
+      int at = 3;
+      for (int i = 0; i < 4; i++)
+        if (kBauds[i] == o.baud) at = i;
+      o.baud = kBauds[(at + 1) % 4];
+    } else if (id == kEspOptVerify) {
+      o.verify = !o.verify;
+    } else {
+      o.restart = !o.restart;
+    }
+    settings::save();
+    d().startWrite();
+    drawEspActions();
+    d().endWrite();
+  }
+
   std::string type_label_;
   std::string opt_labels_[4];
 
@@ -502,7 +683,7 @@ class MainScreen : public Screen {
   // The jobs whose outcome gets a sign: the ones that touch the chip.
   static bool signedJob(const std::string &t) {
     return t == "Blank check" || t == "Read" || t == "Write" || t == "Verify" || t == "Erase" ||
-           t == "Chip ID" || t == "Logic test" || t == "Program" || t == "Firmware";
+           t == "Chip ID" || t == "Logic test" || t == "Program" || t == "Firmware" || t == "Flash" || t == "Detect";
   }
 
   // A road-sign STOP octagon or a green GOOD square, 176 px, right of the log.
@@ -611,7 +792,7 @@ class MainScreen : public Screen {
       drawImage();
       d().endWrite();
     }
-    if (st.rc != 0 && !mode_) suggestById();
+    if (st.rc != 0 && mode_ == kT48) suggestById();
   }
 
   // minipro stops with "Invalid Chip ID: expected 0x203D, got 0x9785 (...)"
@@ -915,6 +1096,18 @@ class MainScreen : public Screen {
         d().endWrite();
         break;
       }
+      case kEspDetect: runner::startFn([] { return esp::jobDetect(); }, "Detect"); break;
+      case kEspRestart: runner::startFn([] { return esp::jobRestart(); }, "Restart"); break;
+      case kEspVerify: {
+        const std::string path = g_image.path;
+        runner::startFn([path] { return esp::jobVerify(path); }, "Verify");
+        break;
+      }
+      case kEspFlash: espFlash(); break;
+      case kEspOffset: espOffset(); break;
+      case kEspBaud:
+      case kEspOptVerify:
+      case kEspOptRestart: espOption(id); break;
       case kOptSize: toggle(&o.ignore_size); break;
       case kOptErase: toggle(&o.skip_erase); break;
       case kOptVerify: toggle(&o.skip_verify); break;

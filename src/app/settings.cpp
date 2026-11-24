@@ -26,6 +26,11 @@ void load() {
   const uint32_t oc = p.getUInt("or_cs", 0);
   for (int i = 0; i < 3; i++) g_s.onerom.cs[i] = (oc >> (i * 2)) & 3;
   g_s.onerom.fit = p.getUInt("or_fit", 0);
+  g_s.esp.baud = p.getUInt("esp_baud", 921600);
+  const uint32_t eo = p.getUInt("esp_opts", 3);
+  g_s.esp.verify = eo & 1;
+  g_s.esp.restart = eo & 2;
+  g_s.esp.offset = p.getString("esp_off", "").c_str();
   p.end();
   g_loaded = true;
 }
@@ -50,6 +55,9 @@ void save() {
   p.putString("or_type", g_s.onerom.type.c_str());
   p.putUInt("or_cs", g_s.onerom.cs[0] | g_s.onerom.cs[1] << 2 | g_s.onerom.cs[2] << 4);
   p.putUInt("or_fit", g_s.onerom.fit);
+  p.putUInt("esp_baud", g_s.esp.baud);
+  p.putUInt("esp_opts", (g_s.esp.verify ? 1 : 0) | (g_s.esp.restart ? 2 : 0));
+  p.putString("esp_off", g_s.esp.offset.c_str());
   p.end();
 }
 

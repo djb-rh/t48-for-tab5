@@ -1,16 +1,23 @@
 // minipro's USB layer (usb.h) and the burner's usbdev:: on P4 Launcher's USB host interface (USBH, Tabulous5's
 // launcher patch 6): src/core/usb_esp.cpp does the same on ESP-IDF's host stack directly.
 //
-// A watcher thread looks at the bus whenever it changes (USBH's generation), opens the first T48 or One ROM it
-// finds and claims its interface, and closes it when it goes. minipro's thread and the One ROM code transfer
-// through it; g_lock keeps the watcher from closing the device under a transfer.
+// A watcher thread looks at the bus whenever it changes (USBH's generation), opens the first T48, One ROM or
+// USB serial device it finds and claims its interface, and closes it when it goes. minipro's thread and the
+// One ROM code transfer through it; g_lock keeps the watcher from closing the device under a transfer.
+//
+// A serial device (for the ESP flasher, usb_serial.h) also gets a reader thread: it waits on the bulk IN endpoint
+// for ever, a packet at a time, and fills a ring that the port's read() empties. Reading with a timeout
+// instead would abandon a transfer each time nothing came, and an abandoned transfer can take a packet with it.
 
 #include "../../src/core/usb_esp.h"
+#include "../../src/core/usb_serial.h"
+#include "../../src/espflash/usb_bridge.h"
 
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "papp/papp.h"
 
@@ -40,7 +47,33 @@ uint8_t g_pb_out = 0x03, g_pb_in = 0x83;
 LogFn g_log = nullptr;
 std::string g_trace;
 Stats g_stats[4];
-uint8_t g_skip = 0;   // an address already found not to be ours
+uint8_t g_skip[8] = {};   // addresses already found not to be ours
+int g_skips = 0;
+
+bool skipped(uint8_t addr) {
+  for (int i = 0; i < g_skips; i++)
+    if (g_skip[i] == addr) return true;
+  return false;
+}
+void skip(uint8_t addr) {
+  if (skipped(addr)) return;
+  g_skip[g_skips < 8 ? g_skips++ : 7] = addr;
+}
+
+// ---- a serial device ----------------------------------------------------------
+volatile bool g_serial = false;
+volatile uint32_t g_serial_gen = 0;
+espflash::UsbDeviceInfo g_ser_dev;
+espflash::SerialLayout g_ser;
+char g_ser_product[48] = "";
+papp_thread_t *g_reader = nullptr;
+volatile bool g_reader_stop = false;
+papp_mutex_t *g_ring_lock = nullptr;
+papp_sem_t *g_ring_data = nullptr;
+constexpr size_t kRing = 8192;
+uint8_t g_ring[kRing];
+size_t g_ring_head = 0, g_ring_len = 0;   // head: the next byte out
+uint32_t g_ring_dropped = 0;
 
 void log(const char *fmt, ...) {
   char buf[160];
@@ -66,6 +99,129 @@ int statIndex(uint8_t ep) {
   return -1;
 }
 
+void ringClear() {
+  papp_if_thrd()->mutex_lock(g_ring_lock, PAPP_WAIT_FOREVER);
+  g_ring_head = g_ring_len = 0;
+  papp_if_thrd()->mutex_unlock(g_ring_lock);
+}
+
+void ringPush(const uint8_t *p, size_t n) {
+  if (!n) return;
+  papp_if_thrd()->mutex_lock(g_ring_lock, PAPP_WAIT_FOREVER);
+  for (size_t i = 0; i < n; i++) {
+    if (g_ring_len == kRing) {   // nobody is reading (a board chattering at boot): the oldest goes
+      g_ring_head = (g_ring_head + 1) % kRing;
+      g_ring_len--;
+      g_ring_dropped++;
+    }
+    g_ring[(g_ring_head + g_ring_len) % kRing] = p[i];
+    g_ring_len++;
+  }
+  papp_if_thrd()->mutex_unlock(g_ring_lock);
+  papp_if_thrd()->sem_give(g_ring_data);
+}
+
+size_t ringPop(uint8_t *out, size_t max) {
+  papp_if_thrd()->mutex_lock(g_ring_lock, PAPP_WAIT_FOREVER);
+  const size_t n = g_ring_len < max ? g_ring_len : max;
+  for (size_t i = 0; i < n; i++) out[i] = g_ring[(g_ring_head + i) % kRing];
+  g_ring_head = (g_ring_head + n) % kRing;
+  g_ring_len -= n;
+  papp_if_thrd()->mutex_unlock(g_ring_lock);
+  return n;
+}
+
+// The reader: one packet per transfer (a transfer for more would wait for a short packet or a full buffer).
+// It ends when the device is closed or unplugged, or the app is leaving; the watcher joins it before it opens
+// anything else, so it never reads a device that took this one's place.
+int reader(void *arg) {
+  papp_usb_dev_t *d = (papp_usb_dev_t *)arg;
+  const uint8_t ep = g_ser.bulkIn;
+  const size_t mps = g_ser.bulkInMax >= 8 && g_ser.bulkInMax <= 512 ? g_ser.bulkInMax : 64;
+  const bool ftdi = g_ser.kind == espflash::BridgeKind::Ftdi;
+  static uint8_t buf[512];
+  int errors = 0;
+  while (!g_reader_stop) {
+    const int r = U->transfer(d, ep, buf, mps, 0);
+    if (r > 0) {
+      errors = 0;
+      const size_t n = ftdi ? espflash::ftdiStripStatus(buf, (size_t)r, mps) : (size_t)r;
+      ringPush(buf, n);
+    } else if (r == PAPP_E_IO && !g_reader_stop && ++errors <= 5) {
+      U->clear_halt(d, ep);   // a stall or a bad packet: start the endpoint again
+      papp_delay_ms(20);
+    } else if (r < 0) {
+      break;                  // closed, unplugged, leaving
+    }
+  }
+  papp_if_thrd()->sem_give(g_ring_data);   // wake a read() that is waiting: the port is gone
+  return 0;
+}
+
+// Runs a list of the bridge's control requests. A CH34x says which version it is in the first one it answers.
+bool serialRequests(papp_usb_dev_t *d, const std::vector<espflash::ControlRequest> &reqs) {
+  for (const auto &r : reqs) {
+    uint8_t data[8];
+    memcpy(data, r.data, sizeof(data));
+    const int got = U->control(d, r.bmRequestType, r.bRequest, r.wValue, r.wIndex, r.wLength ? data : nullptr, r.wLength, kTimeoutMs);
+    if (got < 0) {
+      log("usb: serial request %02x failed (%d)", r.bRequest, got);
+      return false;
+    }
+    if (g_ser.kind == espflash::BridgeKind::Ch34x && r.in() && r.bRequest == 0x5F && got >= 1) g_ser.ch34xVersion = data[0];
+  }
+  return true;
+}
+
+// Whether a device might be a serial one: the adapter makers, or a CDC or composite class. (A keyboard or a
+// pad is neither, so the launcher's own devices are never opened.)
+bool maybeSerial(const papp_usb_info_t &i) {
+  return i.vid == espflash::VID_SILABS || i.vid == espflash::VID_WCH || i.vid == espflash::VID_FTDI ||
+         i.vid == espflash::VID_ESPRESSIF || i.dev_class == 0x02 || i.dev_class == 0xEF;
+}
+
+// d is open: a serial device's interfaces claimed and its bridge set to 115200 8N1 with DTR and RTS released
+// (so plugging a board in does not reset it), and the reader started. False: not one, or it would not answer.
+bool openSerial(papp_usb_dev_t *d, const papp_usb_info_t &i) {
+  static uint8_t cfg[1024];
+  const int total = U->config_descriptor(d, cfg, sizeof(cfg));
+  if (total <= 0) return false;
+  espflash::UsbDeviceInfo dev;
+  dev.vid = i.vid;
+  dev.pid = i.pid;
+  dev.bcdDevice = i.bcd_device;
+  dev.deviceClass = i.dev_class;
+  espflash::SerialLayout l;
+  if (!espflash::parseSerialLayout(dev, cfg, (size_t)total < sizeof(cfg) ? (size_t)total : sizeof(cfg), l)) return false;
+  if (U->claim(d, l.dataIface, 0) != 0) {
+    log("usb: %04x:%04x: its serial interface is taken", i.vid, i.pid);
+    return false;
+  }
+  if (l.ctrlIface != l.dataIface) U->claim(d, l.ctrlIface, 0);   // CDC's control interface: nothing is read from it
+  g_ser_dev = dev;
+  g_ser = l;
+  snprintf(g_ser_product, sizeof(g_ser_product), "%s", i.product);
+  if (!serialRequests(d, espflash::bridgeInitRequests(g_ser)) ||
+      !serialRequests(d, espflash::bridgeBaudRequests(g_ser, 115200)) ||
+      !serialRequests(d, espflash::bridgeLineRequests(g_ser, false, false))) {
+    log("usb: %04x:%04x (%s) would not be set up", i.vid, i.pid, espflash::bridgeName(l.kind));
+    return false;
+  }
+  ringClear();
+  g_reader_stop = false;
+  papp_thread_cfg_t tc = {};
+  tc.name = "usbserial";
+  tc.stack_size = 8192;
+  tc.prio = PAPP_PRIO_NORMAL;
+  tc.core = -1;
+  g_reader = papp_if_thrd()->thread_create(&tc, reader, d);
+  if (!g_reader) {
+    log("usb: no thread for the serial reader");
+    return false;
+  }
+  return true;
+}
+
 // The bulk endpoints of interface `want` (One ROM's picoboot pair; the T48's are fixed).
 void readEndpoints(uint8_t want) {
   uint8_t cfg[512];
@@ -80,26 +236,48 @@ void readEndpoints(uint8_t want) {
 
 void closeDevice() {
   if (!g_dev) return;
-  const bool was_onerom = g_onerom;
+  const bool was_onerom = g_onerom, was_serial = g_serial;
   g_claimed = false;
   g_onerom = false;
-  U->close(g_dev);   // releases the interface
+  g_serial = false;
+  g_reader_stop = true;
+  U->close(g_dev);   // releases the interface, and ends the reader's wait
+  if (g_reader) {
+    papp_if_thrd()->thread_join(g_reader, 3000, nullptr);
+    g_reader = nullptr;
+  }
   g_dev = nullptr;
-  log("usb: %s detached", was_onerom ? "One ROM" : "programmer");
+  log("usb: %s detached", was_serial ? "serial device" : was_onerom ? "One ROM" : "programmer");
 }
 
 void openDevice(const papp_usb_info_t &i) {
   const bool onerom = isOneRom(i.vid, i.pid);
-  if (!onerom && (i.vid != kVid || i.pid != kPid)) {
+  const bool t48 = i.vid == kVid && i.pid == kPid;
+  if (skipped(i.addr)) return;
+  if (!onerom && !t48 && !maybeSerial(i)) {
     // Under the launcher a pad or keyboard on the port is ordinary: noted in its log only, once.
-    if (g_skip != i.addr) papp_log("usb: %04x:%04x (%s) is not an XGecu programmer or a One ROM\n", i.vid, i.pid, i.product);
-    g_skip = i.addr;
+    papp_log("usb: %04x:%04x (%s) is not an XGecu programmer, a One ROM or a serial device\n", i.vid, i.pid, i.product);
+    skip(i.addr);
     return;
   }
   int err = 0;
   papp_usb_dev_t *d = U->open(i.addr, &err);
   if (!d) {
     log("usb: opening address %u failed (%d)", i.addr, err);
+    return;
+  }
+  if (!onerom && !t48) {
+    if (!openSerial(d, i)) {
+      papp_log("usb: %04x:%04x (%s) is not a serial device this app knows\n", i.vid, i.pid, i.product);
+      U->close(d);
+      skip(i.addr);
+      return;
+    }
+    g_dev = d;
+    g_serial = true;
+    g_claimed = true;
+    g_serial_gen++;
+    log("usb: %s attached (%04x:%04x %s)", espflash::bridgeName(g_ser.kind), i.vid, i.pid, i.product);
     return;
   }
   g_dev = d;
@@ -133,11 +311,16 @@ int watcher(void *) {
       papp_delay_ms(150);   // let a new device finish enumerating
       lock();
       if (g_dev && U->gone(g_dev)) closeDevice();
-      if (!g_dev) {
-        papp_usb_info_t devs[4];
-        const int n = U->list(devs, 4);
-        for (int k = 0; k < n && !g_dev; k++) openDevice(devs[k]);
+      papp_usb_info_t devs[4];
+      const int n = U->list(devs, 4);
+      // An address is forgotten once nothing has it, so the next device to get it is looked at afresh.
+      for (int s = 0; s < g_skips;) {
+        bool there = false;
+        for (int k = 0; k < n; k++) there |= devs[k].addr == g_skip[s];
+        if (there) s++;
+        else g_skip[s] = g_skip[--g_skips];
       }
+      for (int k = 0; k < n && !g_dev; k++) openDevice(devs[k]);
       unlock();
     } else if (g_dev && U->gone(g_dev)) {
       lock();
@@ -217,6 +400,8 @@ void begin(LogFn log_fn) {
     return;
   }
   g_lock = papp_if_thrd()->mutex_create(false);
+  g_ring_lock = papp_if_thrd()->mutex_create(false);
+  g_ring_data = papp_if_thrd()->sem_create(0, 1);
   papp_thread_cfg_t cfg = {};
   cfg.name = "usbwatch";
   cfg.stack_size = 8192;
@@ -227,11 +412,104 @@ void begin(LogFn log_fn) {
 
 void powerPort(bool) {}   // the launcher keeps the port powered
 
-bool attached() { return g_claimed && !g_onerom; }
+bool attached() { return g_claimed && !g_onerom && !g_serial; }
 bool oneRomAttached() { return g_claimed && g_onerom; }
 bool oneRomBootloader() { return oneRomAttached() && g_onerom_boot; }
 uint32_t oneRomGeneration() { return g_onerom_gen; }
 std::string oneRomSerial() { return oneRomAttached() ? g_onerom_serial : ""; }
+
+// ---- the serial port (usb_serial.h) ---------------------------------------------
+
+bool serialAttached() { return g_claimed && g_serial; }
+uint32_t serialGeneration() { return g_serial_gen; }
+
+SerialDevice serialDevice() {
+  SerialDevice s;
+  if (!serialAttached()) return s;
+  s.vid = g_ser_dev.vid;
+  s.pid = g_ser_dev.pid;
+  s.product = g_ser_product;
+  s.bridge = espflash::bridgeName(g_ser.kind);
+  s.espressif = g_ser_dev.vid == espflash::VID_ESPRESSIF;
+  s.usb_jtag = s.espressif && g_ser_dev.pid == espflash::PID_USB_JTAG_SERIAL;
+  return s;
+}
+
+namespace {
+
+class Port : public espflash::SerialPort {
+ public:
+  bool write(const uint8_t *data, size_t len) override {
+    while (len) {
+      const size_t n = len > 4096 ? 4096 : len;
+      lock();
+      const int r = serialAttached() && g_dev ? U->transfer(g_dev, g_ser.bulkOut, (void *)data, n, kTimeoutMs) : -1;
+      unlock();
+      if (r != (int)n) {
+        if (r != -1) log("usb: serial write failed (%d of %u)", r, (unsigned)n);
+        return false;
+      }
+      data += n;
+      len -= n;
+    }
+    return true;
+  }
+
+  int read(uint8_t *buf, size_t max, uint32_t timeout_ms) override {
+    const int64_t end = papp_time_us() + (int64_t)timeout_ms * 1000;
+    for (;;) {
+      const size_t n = ringPop(buf, max);
+      if (n) return (int)n;
+      if (!serialAttached()) return -1;
+      const int64_t left = end - papp_time_us();
+      if (left <= 0) return 0;
+      papp_if_thrd()->sem_take(g_ring_data, left > 50000 ? 50 : (uint32_t)(left / 1000) + 1);
+    }
+  }
+
+  void flushInput() override { ringClear(); }
+
+  bool setBaud(uint32_t baud) override {
+    if (!baudMatters()) return true;
+    const auto reqs = espflash::bridgeBaudRequests(g_ser, baud);
+    return !reqs.empty() && requests(reqs);
+  }
+
+  bool setDtrRts(bool dtr, bool rts) override { return requests(espflash::bridgeLineRequests(g_ser, dtr, rts)); }
+
+  espflash::ResetStyle resetStyle() const override { return espflash::resetStyleFor(g_ser_dev, g_ser); }
+
+  // An Espressif chip's own USB port has no UART behind it: the baud rate means nothing there.
+  bool baudMatters() const override { return g_ser_dev.vid != espflash::VID_ESPRESSIF; }
+
+ private:
+  bool requests(const std::vector<espflash::ControlRequest> &reqs) {
+    lock();
+    const bool ok = serialAttached() && g_dev && serialRequests(g_dev, reqs);
+    unlock();
+    return ok;
+  }
+};
+
+Port g_port;
+
+}  // namespace
+
+espflash::SerialPort &serialPort() { return g_port; }
+
+// For tests of the ESP screen with nothing plugged in (the app's esp=fake argument): a CP2102 that is not
+// there, so every transfer fails.
+void fakeSerialForTests() {
+  g_ser_dev = espflash::UsbDeviceInfo();
+  g_ser_dev.vid = espflash::VID_SILABS;
+  g_ser_dev.pid = 0xEA60;
+  g_ser = espflash::SerialLayout();
+  g_ser.kind = espflash::BridgeKind::Cp210x;
+  snprintf(g_ser_product, sizeof(g_ser_product), "CP2102 USB to UART Bridge Controller");
+  g_serial = true;
+  g_claimed = true;
+  g_serial_gen++;
+}
 
 int picoboot(uint8_t cmd_id, const void *args, uint8_t args_len, uint8_t *data, uint32_t len, uint32_t magic) {
   if (!oneRomAttached()) return -1;

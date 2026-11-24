@@ -1,5 +1,6 @@
 // What survives a restart, in NVS: the chosen part and image, the write
-// options, the One ROM slot settings, and the Wi-Fi network.
+// options, the One ROM slot settings, the ESP flashing ones, and the Wi-Fi
+// network.
 #pragma once
 
 #include <string>
@@ -21,11 +22,20 @@ struct OneRom {
   int fit = 0;                    // an image smaller than the chip: 0 refuse, 1 duplicate, 2 pad
 };
 
+// ESP boards: how firmware is written.
+struct Esp {
+  uint32_t baud = 921600;        // after connecting at 115200 (a USB serial adapter; the chip's own port has none)
+  bool verify = true;            // compare the flash with the file after writing
+  bool restart = true;           // start the new firmware when done
+  std::string offset;            // where a single .bin goes: "" works it out from what the file is
+};
+
 struct Settings {
   std::string part_name, part_maker;
   std::string image;            // full path on the card
   Options opt;
   OneRom onerom;
+  Esp esp;
   std::string wifi_ssid, wifi_pass;
 };
 

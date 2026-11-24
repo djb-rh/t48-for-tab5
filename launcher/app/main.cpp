@@ -7,7 +7,7 @@
 // Y Backspace, L/R Page Up/Down. Select+Start is the launcher's HOME.
 //
 // For tests, arguments script the app: keys=MS:TEXT,...  types TEXT (\n Enter, \e Esc, \b Backspace,
-// \t Tab) MS after the start; taps=MS:X:Y,...  taps there.
+// \t Tab) MS after the start; taps=MS:X:Y,...  taps there; esp=fake shows the ESP screen with no board.
 #include <M5Unified.h>
 
 #include <cstdio>
@@ -16,6 +16,7 @@
 
 #include "../../src/app/burner.h"
 #include "../../src/app/ui.h"
+#include "../../src/core/usb_serial.h"
 #include "Tab5Multitool.h"
 #include "mtkit.h"
 #include "papp/papp.h"
@@ -125,9 +126,11 @@ void playScript(uint32_t now) {
 }  // namespace
 
 int main(int argc, char **argv) {
+  bool fake_esp = false;
   for (int i = 1; i < argc; i++) {
     if (!strncmp(argv[i], "keys=", 5)) loadKeys(argv[i] + 5);
     else if (!strncmp(argv[i], "taps=", 5)) loadTaps(argv[i] + 5);
+    else if (!strcmp(argv[i], "esp=fake")) fake_esp = true;
   }
   if (!m5compat::begin()) return 1;
   M5.Display.setRotation(3);
@@ -137,6 +140,7 @@ int main(int argc, char **argv) {
   cfg.keys = {key::Escape, key::Enter, key::Backspace, key::PageUp, key::PageDown, 0};
   mtkit::begin(cfg);
   burner::setup();
+  if (fake_esp) usbdev::fakeSerialForTests();
   g_t0 = millis();
   while (m5compat::update()) {
     const uint32_t now = millis();
