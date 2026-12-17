@@ -17,12 +17,28 @@ void EspShim::restart() { papp_exit(0); }
 
 // ---- heap ----
 
+// The caps are passed on: MALLOC_CAP_SPIRAM asks the launcher for PSRAM. Without that, the launcher's default
+// puts blocks under 1 KB in internal RAM, and the One ROM library's thousands of small JSON blocks (its global
+// allocator asks for SPIRAM) filled internal RAM until the launcher's own allocations failed and it aborted
+// (seen on 0.43 parsing a 124 KB releases.json: 7,200 blocks, 1.5 MB). papp_alloc memory goes back with free().
+namespace {
+uint32_t pappCaps(unsigned caps) {
+  if (caps & MALLOC_CAP_SPIRAM) return PAPP_MEM_LARGE;
+  if (caps & MALLOC_CAP_INTERNAL) return PAPP_MEM_FAST;
+  return PAPP_MEM_ANY;
+}
+}  // namespace
+
 extern "C" {
-void *heap_caps_malloc(size_t n, unsigned) { return malloc(n); }
-void *heap_caps_calloc(size_t n, size_t m, unsigned) { return calloc(n, m); }
-void *memalign(size_t align, size_t n);   // the SDK's: the launcher's heap, so free() takes it back
-void *heap_caps_aligned_alloc(size_t align, size_t n, unsigned) {
-  return memalign(align < sizeof(void *) ? sizeof(void *) : align, n ? n : 1);
+void *heap_caps_aligned_alloc(size_t align, size_t n, unsigned caps) {
+  return papp_alloc(n ? n : 1, pappCaps(caps), align < sizeof(void *) ? sizeof(void *) : align);
+}
+void *heap_caps_malloc(size_t n, unsigned caps) { return heap_caps_aligned_alloc(sizeof(void *), n, caps); }
+void *heap_caps_calloc(size_t n, size_t m, unsigned caps) {
+  if (m && n > SIZE_MAX / m) return nullptr;
+  void *p = heap_caps_aligned_alloc(sizeof(void *), n * m, caps);
+  if (p) memset(p, 0, n * m);
+  return p;
 }
 void heap_caps_free(void *p) { free(p); }
 size_t heap_caps_get_free_size(unsigned) { return 0; }
