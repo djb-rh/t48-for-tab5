@@ -15,6 +15,9 @@ over USB, with no T48: plug a One ROM into the same USB-A port with a
 USB-A to USB-C cable (one that carries data) and the main screen becomes a One
 ROM programmer working from the same images. See [One ROM](#one-rom).
 
+It also runs as an **app for [P4 Launcher](https://github.com/giltal/ESP32_P4_Launcher)**, for a Tab5 that
+runs the launcher instead of this firmware. See [On P4 Launcher](#on-p4-launcher).
+
 ![Main screen](docs/main.png)
 
 ## What it does
@@ -84,11 +87,30 @@ Tested with T48 firmware 00.1.03 and 00.1.39 (the one minipro expects).
 
 Open the **[web installer](https://djb-rh.github.io/t48-for-tab5/)** in Chrome
 or Edge on a desktop, connect the Tab5's USB-C port and click Install. Then
-unzip `t48-for-tab5-sdcard-<version>.zip` from the
-[latest release](https://github.com/djb-rh/t48-for-tab5/releases/latest) onto a
-FAT32 microSD card. The release also has the merged firmware image
-(`t48-for-tab5-<version>.bin`, written at offset 0) for esptool or any other
-flasher.
+unzip `t48-for-tab5-sdcard-v1.4.zip` from
+[release v1.4](https://github.com/djb-rh/t48-for-tab5/releases/tag/v1.4) onto a
+FAT32 microSD card. That release also has the merged firmware image
+(`t48-for-tab5-v1.4.bin`, written at offset 0) for esptool or any other
+flasher. (v1.5 is a P4 Launcher app release; the stand-alone firmware is still v1.4.)
+
+## On P4 Launcher
+
+On a Tab5 running [P4 Launcher](https://github.com/giltal/ESP32_P4_Launcher), unzip
+`t48-for-tab5-launcher-<version>.zip` from the
+[latest release](https://github.com/djb-rh/t48-for-tab5/releases/latest) at the root of the launcher's SD
+card: it holds the app (`apps/t48/t48.papp` and its icon) and the chip database (`burner/`). **T48 + One ROM**
+then appears on the launcher's home screen. Tested on launcher 0.43.0; use 0.46.0 or newer if the T48 may be
+plugged in when the Tab5 starts (older launchers restart in a loop then).
+
+It works as the firmware does, with these differences:
+
+- Wi-Fi is the launcher's: choose a network in its Settings (the Wi-Fi button opens its picker).
+- The browser file manager runs while the app does, at the address in its header (`:8080` when the
+  launcher's own file manager holds port 80).
+- **ESP boards:** plug an ESP32-family board into the USB-A port and the main screen becomes its flasher,
+  from a `.bin` or an ESP Web Tools package on the card. See [launcher/README.md](launcher/README.md).
+
+Building it is in [launcher/README.md](launcher/README.md).
 
 ## Building and flashing
 
