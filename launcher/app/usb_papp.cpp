@@ -41,6 +41,8 @@ papp_usb_dev_t *g_dev = nullptr;
 volatile bool g_claimed = false;
 volatile bool g_onerom = false, g_onerom_boot = false;
 volatile uint32_t g_onerom_gen = 0;
+uint32_t g_pb_synced_gen = 0;   // the One ROM attach whose data toggles picoboot() has brought into step
+int g_last_err = 0;              // the launcher's result for the last failed transfer
 char g_onerom_serial[48] = "";
 uint8_t g_intf = 0;
 uint8_t g_pb_out = 0x03, g_pb_in = 0x83;
@@ -344,6 +346,7 @@ int transfer(uint8_t ep, uint8_t *buf, size_t len, int *got, uint32_t timeout_ms
   const int r = U->transfer(g_dev, ep, buf, len, timeout_ms);
   unlock();
   if (r < 0) {
+    g_last_err = r;
     log("usb: EP %02x %s (%d)", ep, r == PAPP_E_TIMEOUT ? "timed out" : r == PAPP_E_RESET ? "device gone" : "failed", r);
     if (r == PAPP_E_IO) {
       lock();
@@ -370,19 +373,28 @@ int control(uint8_t type, uint8_t req, uint16_t value, uint16_t index, uint8_t *
   return r < 0 ? -1 : 0;
 }
 
-// After a stall: the command's status, then picoboot's INTERFACE_RESET and the halts cleared on both ends,
-// and the interface claimed again so the host's data toggles start over with the device's.
+// After a failed transfer: the command's status, then picoboot's INTERFACE_RESET to start its state machine over.
+// Only a stall also needs the halts cleared and the interface claimed again: CLEAR_FEATURE puts the device's
+// data toggle back to DATA0, and a new claim does the same for the host's. A timeout must not re-claim. On the
+// launcher the One ROM stays enumerated between app sessions while each session's pipes start at DATA0, so an
+// IN toggle can start out of step; the host then drops the read's first packet as a repeat and times out one
+// packet short, which by then has brought both ends back into step. Re-claiming there undid that and every
+// retry failed the same way (seen on a Fire 32 B on launcher 0.43).
 void picobootRecover() {
+  const bool stalled = g_last_err == PAPP_E_IO;
   uint8_t st[16] = {};
   if (control(0xC1, 0x42, 0, g_intf, st, 16) == 0)
     log("pb: status token %u code %u cmd %02x busy %u", st[0] | st[1] << 8, st[4], st[8], st[9]);
-  lock();
-  if (g_dev) {
-    U->clear_halt(g_dev, g_pb_out);
-    U->clear_halt(g_dev, g_pb_in);
+  if (stalled) {
+    lock();
+    if (g_dev) {
+      U->clear_halt(g_dev, g_pb_out);
+      U->clear_halt(g_dev, g_pb_in);
+    }
+    unlock();
   }
-  unlock();
   control(0x41, 0x41, 0, g_intf, nullptr, 0);   // picoboot INTERFACE_RESET
+  if (!stalled) return;
   for (uint8_t ep : {g_pb_out, g_pb_in}) control(0x02, 0x01, 0, ep, nullptr, 0);   // CLEAR_FEATURE(HALT)
   lock();
   if (g_dev && (U->release(g_dev, g_intf) != 0 || U->claim(g_dev, g_intf, 0) != 0))
@@ -511,8 +523,32 @@ void fakeSerialForTests() {
   g_serial_gen++;
 }
 
+namespace {
+int picobootOnce(uint8_t cmd_id, const void *args, uint8_t args_len, uint8_t *data, uint32_t len, uint32_t magic,
+                 uint32_t timeout_ms);
+
+// The first command after an attach: one 64-byte read with a short timeout. In step, it just works; out of step,
+// the host drops its only packet, which brings the IN toggles into step, and it times out (or a refused read
+// stalls, which the stall recovery resets on both ends). Either way the real commands that follow are in step.
+void syncToggles() {
+  const uint32_t gen = g_onerom_gen;
+  if (g_pb_synced_gen == gen) return;
+  g_pb_synced_gen = gen;
+  uint8_t b[64];
+  const uint32_t a[2] = {0x10000000, sizeof(b)};   // the start of flash
+  if (picobootOnce(0x84, a, 8, b, sizeof(b), kPicobootMagic, 300)) log("pb: brought the data toggles into step");
+}
+}  // namespace
+
 int picoboot(uint8_t cmd_id, const void *args, uint8_t args_len, uint8_t *data, uint32_t len, uint32_t magic) {
   if (!oneRomAttached()) return -1;
+  syncToggles();
+  return picobootOnce(cmd_id, args, args_len, data, len, magic, kTimeoutMs);
+}
+
+namespace {
+int picobootOnce(uint8_t cmd_id, const void *args, uint8_t args_len, uint8_t *data, uint32_t len, uint32_t magic,
+                 uint32_t timeout_ms) {
   static uint32_t token = 1;
   uint8_t c[32] = {};
   const uint32_t tok = token++;
@@ -528,12 +564,13 @@ int picoboot(uint8_t cmd_id, const void *args, uint8_t args_len, uint8_t *data, 
   uint8_t z[64];
   int data_got = 0;
   if (transfer(g_pb_out, c, 32, &got, kTimeoutMs)) rc = -2;
-  else if (len && transfer(in ? g_pb_in : g_pb_out, data, len, &data_got, kTimeoutMs)) rc = -3;
+  else if (len && transfer(in ? g_pb_in : g_pb_out, data, len, &data_got, timeout_ms)) rc = -3;
   else if (transfer(in && len ? g_pb_out : g_pb_in, z, 0, &got, kTimeoutMs)) rc = -4;   // ack
   if (rc == 0 && in && len && data_got != (int)len) log("pb: short read %d/%u", data_got, (unsigned)len);
   if (rc) picobootRecover();
   return rc;
 }
+}  // namespace
 
 std::string trace() { return g_trace; }
 void resetStats() { memset(g_stats, 0, sizeof(g_stats)); }
